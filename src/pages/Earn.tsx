@@ -18,6 +18,7 @@ import { TaskVerificationModal } from "@/components/task-verification";
 import { useConfetti } from "@/hooks/useConfetti";
 import { useDailyLimits } from "@/hooks/useDailyLimits";
 import { DailyCapReached } from "@/components/DailyCapReached";
+import { orderEarnTasks } from "@/lib/task-ordering";
 
 const iconMap: Record<string, any> = {
   social: MessageCircle,
@@ -52,6 +53,8 @@ interface Task {
   created_at: string | null;
   page_placement: string | null;
   quiz_data?: any;
+  business_campaign_id?: string | null;
+  priority?: number | null;
 }
 
 interface LoginStreakResult {
@@ -900,20 +903,9 @@ export default function Earn() {
         <div className="space-y-4">
           <h2 className="text-xl font-semibold">Available Tasks</h2>
           
-          {(() => {
-            // Rotate available tasks every 4 hours using a deterministic seed shuffle
-            const bucket = Math.floor(Date.now() / (1000 * 60 * 60 * 4));
-            const seeded = [...(tasks || [])].map((t, i) => {
-              const h = Array.from(`${t.id}-${bucket}`).reduce((a, c) => (a * 33 + c.charCodeAt(0)) >>> 0, 5381);
-              return { t, key: h + i };
-            }).sort((a, b) => a.key - b.key).map(x => x.t);
-            // Business-app tasks are pinned to the top (newest first), ignoring the shuffle
-            const isBiz = (t: any) => !!t.business_campaign_id;
-            const pinned = [...(tasks || [])].filter(isBiz)
-              .sort((a: any, b: any) => (b.priority ?? 0) - (a.priority ?? 0) || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
-            const rest = seeded.filter(t => !isBiz(t));
-            return [...pinned, ...rest].filter(task => !isTaskCompleted(task.id));
-          })().map((task) => {
+          {orderEarnTasks(tasks, new Set((userTasks || [])
+            .filter(task => task.status === 'completed')
+            .map(task => task.task_id))).map((task) => {
             const IconComponent = iconMap[task.category || 'quick'] || Sparkles;
             const VerifyIcon = verificationIcons[task.verification_type || 'instant'] || Zap;
             const completed = isTaskCompleted(task.id);

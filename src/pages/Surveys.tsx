@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { WeekendBreakMessage } from "@/components/WeekendBreakMessage";
 import { useDailyLimits } from "@/hooks/useDailyLimits";
 import { DailyCapReached } from "@/components/DailyCapReached";
+import { pinPartneredTasks } from "@/lib/task-ordering";
 
 interface GeneratedSurvey {
   title: string;
@@ -105,7 +106,7 @@ export default function Surveys() {
       const allTasks = [...(data || []), ...(surveyVerifTasks || [])];
       const uniqueMap = new Map(allTasks.map(t => [t.id, t]));
       
-      return Array.from(uniqueMap.values()).map(task => ({
+      return pinPartneredTasks(Array.from(uniqueMap.values())).map(task => ({
         ...task,
         source: (task.verification_type === 'ai_survey' ? 'ai' : 'partner') as "ai" | "partner"
       })) as SurveyTask[];
