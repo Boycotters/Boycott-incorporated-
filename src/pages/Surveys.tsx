@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { WeekendBreakMessage } from "@/components/WeekendBreakMessage";
 import { useDailyLimits } from "@/hooks/useDailyLimits";
 import { DailyCapReached } from "@/components/DailyCapReached";
+import { pinPartneredTasks } from "@/lib/task-ordering";
 
 interface GeneratedSurvey {
   title: string;
