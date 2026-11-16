@@ -24,8 +24,8 @@ export function orderEarnTasks<T extends OrderableTask>(
   const bucket = Math.floor(now / (1000 * 60 * 60 * 4));
   const rest = available.filter(task => !isPartneredTask(task)).map(task => ({
     task,
-    key: Array.from(`${task.id}-${bucket}`).reduce((hash, char) =>
-      (hash * 33 + char.charCodeAt(0)) >>> 0, 5381),
+    key: Array.from(`${bucket}-${task.id}`).reduce((hash, char) =>
+      Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261),
   })).sort((a, b) => a.key - b.key || a.task.id.localeCompare(b.task.id)).map(entry => entry.task);
   return [...pinned, ...rest];
 }
