@@ -608,6 +608,7 @@ export type Database = {
       }
       business_network_connections: {
         Row: {
+          contact_details: string | null
           contact_method: string
           created_at: string
           id: string
@@ -617,6 +618,7 @@ export type Database = {
           target_business_id: string
         }
         Insert: {
+          contact_details?: string | null
           contact_method?: string
           created_at?: string
           id?: string
@@ -626,6 +628,7 @@ export type Database = {
           target_business_id: string
         }
         Update: {
+          contact_details?: string | null
           contact_method?: string
           created_at?: string
           id?: string
@@ -3005,6 +3008,10 @@ export type Database = {
         }
         Returns: string
       }
+      _audience_analytics_core: {
+        Args: { p_end: string; p_start: string }
+        Returns: Json
+      }
       admin_ban_user: {
         Args: {
           p_ban_reason?: string
@@ -3273,6 +3280,10 @@ export type Database = {
         }
         Returns: undefined
       }
+      pay_business_subscription_with_wallet: {
+        Args: { _business_id: string; _tier: string }
+        Returns: Json
+      }
       play_game: {
         Args: {
           p_game_type: string
@@ -3284,6 +3295,10 @@ export type Database = {
       }
       process_referral: {
         Args: { new_user_id: string; referrer_code: string }
+        Returns: boolean
+      }
+      purchase_service_with_wallet: {
+        Args: { _business_id: string; _service_id: string }
         Returns: boolean
       }
       purchase_tier_upgrade: {
