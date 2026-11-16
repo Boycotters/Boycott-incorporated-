@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { orderEarnTasks, type OrderableTask } from './task-ordering';
+import { orderEarnTasks, pinPartneredTasks, type OrderableTask } from './task-ordering';
 
 const regular: OrderableTask[] = Array.from({ length: 20 }, (_, i) => ({ id: `regular-${i}`, category: 'learning' }));
 const partners: OrderableTask[] = [
@@ -13,6 +13,16 @@ const partners: OrderableTask[] = [
 ];
 
 describe('Earn task ordering', () => {
+  test('Discover pins partners before limiting trending and search results', () => {
+    const input = [...regular, ...partners];
+    assert.deepEqual(orderEarnTasks(input, new Set(), 0, 3).slice(0, 5), partners);
+    assert.deepEqual(pinPartneredTasks(input).slice(0, 5), partners);
+  });
+
+  test('survey pinning preserves the original order of regular tasks', () => {
+    assert.deepEqual(pinPartneredTasks([...regular, ...partners]).slice(5), regular);
+  });
+
   test('business and partnered tasks occupy the top five ahead of regular tasks', () => {
     const ordered = orderEarnTasks([...regular, ...partners], new Set(), 0);
     assert.deepEqual(ordered.slice(0, 5).map(task => task.id), partners.map(task => task.id));

@@ -21,6 +21,7 @@ import { rotate, nextRotationLabel, rotationSeed } from "@/lib/rotation";
 import { buildCommunityStories } from "@/lib/community";
 import { LOCAL_SERVICES } from "@/lib/lifestyle";
 import { OfferPurchaseDialog, type DiscoverOffer } from "@/components/discover/OfferPurchaseDialog";
+import { orderEarnTasks, pinPartneredTasks } from "@/lib/task-ordering";
 
 const SectionHeader = ({
   icon: Icon,
@@ -132,10 +133,9 @@ export default function Discover() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("tasks")
-        .select("id, title, description, category, points_reward, difficulty")
+        .select("id, title, description, category, points_reward, difficulty, business_campaign_id, priority, created_at")
         .eq("is_active", true)
-        .order("points_reward", { ascending: false })
-        .limit(20);
+        .order("points_reward", { ascending: false });
       if (error) throw error;
       return data || [];
     },
@@ -253,7 +253,7 @@ export default function Discover() {
   });
 
   /* ---------------- Rotated content (every 3 hours) ---------------- */
-  const rotatedTrending = useMemo(() => rotate(trendingTasks, 1).slice(0, 8), [trendingTasks, seed]);
+  const rotatedTrending = useMemo(() => orderEarnTasks(trendingTasks, new Set(), Date.now(), 3).slice(0, 8), [trendingTasks, seed]);
   const rotatedTips = useMemo(() => rotate(TIPS, 2).slice(0, 4), [seed]);
   const stories = useMemo(() => buildCommunityStories(storyTxs, 0, 6), [storyTxs, seed]);
 
@@ -300,8 +300,8 @@ export default function Discover() {
   const query = search.trim().toLowerCase();
   const searchResults = useMemo(() => {
     if (!query) return null;
-    const t = (trendingTasks || [])
-      .filter((x) => `${x.title} ${x.description} ${x.category}`.toLowerCase().includes(query))
+    const t = pinPartneredTasks((trendingTasks || [])
+      .filter((x) => `${x.title} ${x.description} ${x.category}`.toLowerCase().includes(query)))
       .slice(0, 5)
       .map((x) => ({ id: x.id, label: x.title, meta: `${x.points_reward} pts · task`, go: "/earn" }));
     const r = (rewards || [])
