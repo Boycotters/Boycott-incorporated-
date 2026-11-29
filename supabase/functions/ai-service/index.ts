@@ -20,7 +20,11 @@ type AIAction =
   | 'sentiment_analysis'
   | 'learning_insights'
   | 'implementation_roadmap'
-  | 'tts';
+  | 'tts'
+  | 'recognize_item'
+  | 'evaluate_feedback'
+  | 'replenish_surveys'
+  | 'run_agent';
 
 interface AIRequest {
   action: AIAction;
@@ -644,6 +648,210 @@ async function handleTTS(data: { text: string; voice?: string; instructions?: st
   return { audio: audioBase64, mime: 'audio/mpeg' };
 }
 
+// ===== AUTH HELPERS =====
+const ADMIN_ACTIONS = new Set(['run_agent', 'fraud_detection', 'learning_insights', 'implementation_roadmap', 'moderate_content', 'generate_partnership']);
+const PUBLIC_ACTIONS = new Set<string>([]);
+const ALLOWED_MODELS = new Set(['google/gemini-3-flash-preview', 'google/gemini-3-pro-preview', 'openai/gpt-5', 'openai/gpt-5-mini', 'google/gemini-2.5-flash']);
+
+function admin() { return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY); }
+
+async function getCaller(req: Request): Promise<string | null> {
+  const auth = req.headers.get('Authorization') || '';
+  const token = auth.replace(/^Bearer\s+/i, '');
+  if (!token) return null;
+  const { data, error } = await admin().auth.getUser(token);
+  if (error || !data?.user) return null;
+  return data.user.id;
+}
+
+async function isAdmin(userId: string) {
+  const { data } = await admin().rpc('is_admin', { _user_id: userId });
+  return data === true;
+}
+
+function safeStr(v: unknown, max = 2000) { return String(v ?? '').slice(0, max); }
+
+// ===== ITEM RECOGNITION (photo → AI) =====
+async function recognizeItem(userId: string, data: any) {
+  const taskId = safeStr(data.taskId, 64);
+  const filePath = safeStr(data.filePath, 300);
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new Error('Invalid task');
+  if (!filePath.startsWith(`${userId}/`) || filePath.includes('..')) throw new Error('Invalid file');
+  const sb = admin();
+  const { data: task } = await sb.from('tasks').select('id,title,task_config,verification_type').eq('id', taskId).eq('is_active', true).maybeSingle();
+  if (!task || task.verification_type !== 'image_recognition') throw new Error('Task not found');
+  const item = (task.task_config as any)?.item || task.title;
+  const { data: blob, error } = await sb.storage.from('task-proofs').download(filePath);
+  if (error || !blob) throw new Error('Photo not found');
+  if (blob.size > 6 * 1024 * 1024) throw new Error('Photo too large');
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  const dataUrl = `data:${blob.type || 'image/jpeg'};base64,${btoa(bin)}`;
+  const res = await gatewayFetch({
+    model: PRIMARY_MODEL,
+    messages: [
+      { role: 'system', content: 'You check photos for a rewards app. Be strict: reject screenshots of the internet, blank, blurry or unrelated photos.' },
+      { role: 'user', content: [
+        { type: 'text', text: `Does this photo clearly show: "${item}"? Answer with the tool.` },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ] },
+    ],
+    tools: [{ type: 'function', function: { name: 'verdict', parameters: { type: 'object', properties: {
+      match: { type: 'boolean' }, confidence: { type: 'number' }, detected: { type: 'string' }, reason: { type: 'string' },
+    }, required: ['match', 'confidence', 'detected', 'reason'] } } }],
+    tool_choice: { type: 'function', function: { name: 'verdict' } },
+  });
+  if (!res.ok) throw new Error(`AI Gateway error: ${res.status}`);
+  const j = await res.json();
+  const v = JSON.parse(j.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments || '{}');
+  const passed = v.match === true && Number(v.confidence) >= 0.6;
+  await sb.from('task_verifications').insert({ user_id: userId, task_id: taskId, kind: 'image_recognition', passed, details: { ...v, item, filePath } });
+  return { passed, item, detected: v.detected, reason: v.reason, confidence: v.confidence };
+}
+
+// ===== PRODUCT FEEDBACK (AI quality check) =====
+async function evaluateFeedback(userId: string, data: any) {
+  const taskId = safeStr(data.taskId, 64);
+  const text = safeStr(data.text, 3000).trim();
+  const rating = Math.round(Number(data.rating));
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new Error('Invalid task');
+  if (!(rating >= 1 && rating <= 5)) throw new Error('Rating must be 1-5');
+  if (text.split(/\s+/).length < 15) return { passed: false, reason: 'Write at least 15 words.' };
+  const sb = admin();
+  const { data: task } = await sb.from('tasks').select('id,title,description,verification_type').eq('id', taskId).eq('is_active', true).maybeSingle();
+  if (!task || task.verification_type !== 'feedback') throw new Error('Task not found');
+  const v = await callAI(
+    'You review product feedback for a Zambian rewards app. Pass genuine, specific, on-topic feedback. Fail spam, copy-paste, gibberish or off-topic text.',
+    `Product / task: ${task.title}\n${task.description || ''}\nRating: ${rating}/5\nFeedback: """${text}"""`,
+    true,
+    [{ type: 'function', function: { name: 'feedback_verdict', parameters: { type: 'object', properties: {
+      passed: { type: 'boolean' }, quality: { type: 'number' }, sentiment: { type: 'string' }, reason: { type: 'string' },
+    }, required: ['passed', 'quality', 'sentiment', 'reason'] } } }],
+  );
+  const passed = v.passed === true && Number(v.quality) >= 5;
+  await sb.from('task_verifications').insert({ user_id: userId, task_id: taskId, kind: 'feedback', passed, details: { ...v, rating, text } });
+  return { passed, reason: v.reason, sentiment: v.sentiment };
+}
+
+// ===== SURVEY BANK REFRESH =====
+async function replenishSurveys() {
+  const sb = admin();
+  await sb.from('survey_bank').update({ is_active: false }).lt('expires_at', new Date().toISOString());
+  const since = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+  const { count } = await sb.from('survey_bank').select('id', { count: 'exact', head: true }).gte('created_at', since);
+  if ((count || 0) >= 8) return { added: 0, skipped: true };
+  const { data: recent } = await sb.from('survey_bank').select('title').order('created_at', { ascending: false }).limit(60);
+  const avoid = (recent || []).map((r: any) => r.title).join('; ');
+  const topics = ['mobile money', 'food & groceries', 'transport', 'music & entertainment', 'school & learning', 'jobs & side hustles', 'shopping habits', 'phones & internet', 'health & fitness', 'farming', 'fashion', 'banking & savings', 'sport', 'electricity & ZESCO', 'social media'];
+  const pick = topics.sort(() => Math.random() - 0.5).slice(0, 8).join(', ');
+  const out = await callAI(
+    'You design short, engaging market-research surveys for Zambian users aged 16-35.',
+    `Create 8 different surveys, one per topic: ${pick}. Each has 5 questions mixing multiple_choice (4 options), scale (1-5) and at most one text question. Titles must be unique and must not repeat any of: ${avoid}`,
+    true,
+    [{ type: 'function', function: { name: 'create_surveys', parameters: { type: 'object', properties: {
+      surveys: { type: 'array', items: { type: 'object', properties: {
+        title: { type: 'string' }, description: { type: 'string' }, category: { type: 'string' }, estimatedMinutes: { type: 'number' },
+        questions: { type: 'array', items: { type: 'object', properties: {
+          question: { type: 'string' }, type: { type: 'string', enum: ['multiple_choice', 'scale', 'text'] }, options: { type: 'array', items: { type: 'string' } },
+        }, required: ['question', 'type'] } },
+      }, required: ['title', 'description', 'category', 'questions'] } },
+    }, required: ['surveys'] } } }],
+  );
+  const rows = (out?.surveys || []).filter((s: any) => s?.title && Array.isArray(s.questions) && s.questions.length >= 3).map((s: any) => ({
+    title: safeStr(s.title, 140),
+    title_key: safeStr(s.title, 140).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(),
+    description: safeStr(s.description, 400),
+    category: safeStr(s.category, 40).toLowerCase() || 'general',
+    estimated_minutes: Math.min(Math.max(Math.round(Number(s.estimatedMinutes) || 3), 1), 10),
+    questions: s.questions.slice(0, 8).map((q: any, i: number) => ({
+      id: `q${i + 1}`, question: safeStr(q.question, 300), type: ['multiple_choice', 'scale', 'text'].includes(q.type) ? q.type : 'scale',
+      options: q.type === 'multiple_choice' ? (q.options || []).slice(0, 6).map((o: any) => safeStr(o, 80)) : undefined, required: true,
+    })),
+  }));
+  if (!rows.length) return { added: 0 };
+  const { data: ins } = await sb.from('survey_bank').upsert(rows, { onConflict: 'title_key', ignoreDuplicates: true }).select('id');
+  return { added: ins?.length || 0 };
+}
+
+// ===== ADMIN AGENTS (real data → readable report, like the article writer) =====
+const AGENT_BRIEFS: Record<string, string> = {
+  recommend_tasks: 'Task Recommendation Engine: which task types and categories to publish more/less of, based on completions.',
+  fraud_detection: 'Fraud Detection: spot suspicious earning, repeated proofs, odd transfer or withdrawal patterns. Name user ids when relevant.',
+  chatbot: 'General assistant: answer the admin question using the data.',
+  learning_insights: 'Behaviour Learning: engagement patterns, churn risk, what keeps users coming back.',
+  sentiment_analysis: 'Sentiment Analysis: read recent survey text answers and product feedback; summarise mood and complaints.',
+  moderate_content: 'Content Moderation: review recent text submissions/feedback for spam, abuse or policy issues.',
+  generate_survey: 'Survey Generation: review the survey pool and suggest gaps. New surveys were just generated.',
+  verify_content: 'Submission Verifier: review recent proofs and AI checks; pass/fail rates and what to tighten.',
+  implementation_roadmap: 'Roadmap Planner: a phased plan for the admin request with costs in ZMW and timelines.',
+  generate_partnership: 'Partnership Task Creator: draft ready-to-publish partner tasks (title, description, task type, points) for the request.',
+  analyze_user: 'User Behaviour Analyzer: profile the user base or the named user and suggest personal nudges.',
+};
+
+async function collectSnapshot() {
+  const sb = admin();
+  const today = new Date().toISOString().slice(0, 10);
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString();
+  const [users, tasksDone, act, wd, tr, surveys, fb, ver, tasks, bank] = await Promise.all([
+    sb.from('users').select('id', { count: 'exact', head: true }),
+    sb.from('user_tasks').select('task_id,user_id,completed_at,proof_url').eq('status', 'completed').gte('completed_at', weekAgo).limit(500),
+    sb.from('daily_activity_limits').select('user_id,total_points_earned,videos_watched,games_played,surveys_completed,regular_tasks_completed,ai_tasks_completed').eq('activity_date', today).limit(300),
+    sb.from('withdrawals').select('user_id,amount,status,created_at').gte('created_at', weekAgo).limit(200),
+    sb.from('point_transfers').select('sender_id,recipient_id,amount,status,created_at').gte('created_at', weekAgo).limit(200),
+    sb.from('survey_responses').select('survey_title,responses,created_at').order('created_at', { ascending: false }).limit(25),
+    sb.from('task_verifications').select('kind,passed,details,created_at').order('created_at', { ascending: false }).limit(40),
+    sb.from('task_verifications').select('passed', { count: 'exact' }).gte('created_at', weekAgo).limit(1),
+    sb.from('tasks').select('id,title,category,verification_type,is_active').eq('is_active', true).limit(300),
+    sb.from('survey_bank').select('title,category,created_at').eq('is_active', true).order('created_at', { ascending: false }).limit(40),
+  ]);
+  const taskMap = new Map((tasks.data || []).map((t: any) => [t.id, t]));
+  const byType: Record<string, number> = {}; const byUser: Record<string, number> = {}; const proofs: Record<string, number> = {};
+  for (const ut of tasksDone.data || []) {
+    const t: any = taskMap.get(ut.task_id); const k = `${t?.verification_type || '?'}:${t?.category || '?'}`;
+    byType[k] = (byType[k] || 0) + 1; byUser[ut.user_id] = (byUser[ut.user_id] || 0) + 1;
+    if (ut.proof_url) proofs[ut.proof_url] = (proofs[ut.proof_url] || 0) + 1;
+  }
+  const textAnswers = (surveys.data || []).flatMap((s: any) => (s.responses || []).map((r: any) => r.answer).filter((a: any) => typeof a === 'string' && a.length > 12)).slice(0, 40);
+  return {
+    totalUsers: users.count || 0,
+    completionsLast7DaysByTypeCategory: byType,
+    topEarnersLast7Days: Object.entries(byUser).sort((a, b) => b[1] - a[1]).slice(0, 10),
+    reusedProofFiles: Object.entries(proofs).filter(([, n]) => n > 1),
+    todayActivity: act.data || [],
+    withdrawalsLast7Days: wd.data || [],
+    transfersLast7Days: tr.data || [],
+    recentSurveyTextAnswers: textAnswers,
+    recentAIChecks: (fb.data || []).map((v: any) => ({ kind: v.kind, passed: v.passed, reason: v.details?.reason, text: v.details?.text?.slice?.(0, 200) })),
+    aiChecksLast7Days: ver.count || 0,
+    activeTaskTypes: (tasks.data || []).reduce((m: any, t: any) => { m[t.verification_type] = (m[t.verification_type] || 0) + 1; return m; }, {}),
+    surveyPool: bank.data || [],
+  };
+}
+
+async function runAgent(data: any) {
+  const agent = safeStr(data.agent, 40);
+  const prompt = safeStr(data.prompt, 1500) || 'Give me today\'s most useful report.';
+  const model = ALLOWED_MODELS.has(data.model) ? data.model : undefined;
+  let extra: any = null;
+  if (agent === 'generate_survey') extra = await replenishSurveys();
+  const snapshot = await collectSnapshot();
+  const brief = AGENT_BRIEFS[agent] || AGENT_BRIEFS.chatbot;
+  const report = await callAI(
+    `You are an AI agent inside the admin dashboard of Boycott Incorporated, a Zambian rewards app. Role: ${brief}\nUse ONLY the live data provided. Write like a clear editorial article for a busy admin: specific numbers, plain words, no made-up figures. If data is thin, say so.`,
+    `Admin request: ${prompt}\n\nLive data (JSON):\n${JSON.stringify(snapshot).slice(0, 24000)}${extra ? `\n\nAction just taken: ${JSON.stringify(extra)}` : ''}`,
+    true,
+    [{ type: 'function', function: { name: 'agent_report', parameters: { type: 'object', properties: {
+      title: { type: 'string' }, summary: { type: 'string' },
+      metrics: { type: 'array', items: { type: 'object', properties: { label: { type: 'string' }, value: { type: 'string' } }, required: ['label', 'value'] } },
+      sections: { type: 'array', items: { type: 'object', properties: { heading: { type: 'string' }, body: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } } }, required: ['heading', 'body'] } },
+      actions: { type: 'array', items: { type: 'object', properties: { action: { type: 'string' }, priority: { type: 'string', enum: ['high', 'medium', 'low'] } }, required: ['action', 'priority'] } },
+    }, required: ['title', 'summary', 'sections', 'actions'] } } }],
+    false,
+    model,
+  );
+  return { ...report, agent, model: model || PRIMARY_MODEL, generatedAt: new Date().toISOString(), extra };
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -654,8 +862,17 @@ serve(async (req) => {
       throw new Error('LOVABLE_API_KEY is not configured');
     }
 
-    const { action, data, userId } = await req.json() as AIRequest;
-    console.log(`AI Service: Processing "${action}" for user ${userId || 'anonymous'}`);
+    const body = await req.json().catch(() => ({})) as AIRequest;
+    const action = body.action as string;
+    const data = (body.data && typeof body.data === 'object') ? body.data : {};
+    const userId = await getCaller(req);
+    if (!userId && !PUBLIC_ACTIONS.has(action)) {
+      return new Response(JSON.stringify({ success: false, error: 'Please sign in' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+    if (ADMIN_ACTIONS.has(action) && !(await isAdmin(userId!))) {
+      return new Response(JSON.stringify({ success: false, error: 'Admins only' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+    console.log(`AI Service: Processing "${action}"`);
 
     const rateLimitResult = await checkRateLimit(userId, action);
     if (!rateLimitResult.allowed) {
@@ -705,6 +922,18 @@ serve(async (req) => {
         break;
       case 'implementation_roadmap':
         result = await handleImplementationRoadmap(data as any);
+        break;
+      case 'recognize_item':
+        result = await recognizeItem(userId!, data);
+        break;
+      case 'evaluate_feedback':
+        result = await evaluateFeedback(userId!, data);
+        break;
+      case 'replenish_surveys':
+        result = await replenishSurveys();
+        break;
+      case 'run_agent':
+        result = await runAgent(data);
         break;
       case 'tts':
         result = await handleTTS(data as any);

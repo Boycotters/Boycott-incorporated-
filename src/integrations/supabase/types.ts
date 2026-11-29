@@ -2055,6 +2055,45 @@ export type Database = {
         }
         Relationships: []
       }
+      survey_bank: {
+        Row: {
+          category: string
+          created_at: string
+          description: string | null
+          estimated_minutes: number
+          expires_at: string
+          id: string
+          is_active: boolean
+          questions: Json
+          title: string
+          title_key: string
+        }
+        Insert: {
+          category?: string
+          created_at?: string
+          description?: string | null
+          estimated_minutes?: number
+          expires_at?: string
+          id?: string
+          is_active?: boolean
+          questions?: Json
+          title: string
+          title_key: string
+        }
+        Update: {
+          category?: string
+          created_at?: string
+          description?: string | null
+          estimated_minutes?: number
+          expires_at?: string
+          id?: string
+          is_active?: boolean
+          questions?: Json
+          title?: string
+          title_key?: string
+        }
+        Relationships: []
+      }
       survey_responses: {
         Row: {
           completion_time_seconds: number | null
@@ -2112,6 +2151,44 @@ export type Database = {
         }
         Relationships: []
       }
+      task_verifications: {
+        Row: {
+          created_at: string
+          details: Json
+          id: string
+          kind: string
+          passed: boolean
+          task_id: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          details?: Json
+          id?: string
+          kind: string
+          passed?: boolean
+          task_id: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          details?: Json
+          id?: string
+          kind?: string
+          passed?: boolean
+          task_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "task_verifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tasks: {
         Row: {
           approval_status: string
@@ -2130,6 +2207,7 @@ export type Database = {
           reviewed_at: string | null
           reviewed_by: string | null
           submitted_at: string | null
+          task_config: Json
           title: string
           verification_type: string | null
         }
@@ -2150,6 +2228,7 @@ export type Database = {
           reviewed_at?: string | null
           reviewed_by?: string | null
           submitted_at?: string | null
+          task_config?: Json
           title: string
           verification_type?: string | null
         }
@@ -2170,6 +2249,7 @@ export type Database = {
           reviewed_at?: string | null
           reviewed_by?: string | null
           submitted_at?: string | null
+          task_config?: Json
           title?: string
           verification_type?: string | null
         }
