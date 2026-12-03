@@ -193,6 +193,22 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_refresh_state: {
+        Row: {
+          claimed_at: string
+          key: string
+        }
+        ComputedFields: never
+        Insert: {
+          claimed_at?: string
+          key: string
+        }
+        Update: {
+          claimed_at?: string
+          key?: string
+        }
+        Relationships: []
+      }
       ai_usage_logs: {
         Row: {
           action: string
@@ -2198,6 +2214,54 @@ export type Database = {
         }
         Relationships: []
       }
+      task_challenges: {
+        Row: {
+          answer_key: NonNullable<Json>
+          attempts: number
+          content: NonNullable<Json>
+          created_at: string
+          expires_at: string
+          id: string
+          required_seconds: number
+          task_id: string
+          time_limit_seconds: number | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          answer_key: NonNullable<Json>
+          attempts?: number
+          content: NonNullable<Json>
+          created_at?: string
+          expires_at?: string
+          id?: string
+          required_seconds?: number
+          task_id: string
+          time_limit_seconds?: number | null
+          user_id: string
+        }
+        Update: {
+          answer_key?: NonNullable<Json>
+          attempts?: number
+          content?: NonNullable<Json>
+          created_at?: string
+          expires_at?: string
+          id?: string
+          required_seconds?: number
+          task_id?: string
+          time_limit_seconds?: number | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "task_challenges_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       task_verifications: {
         Row: {
           created_at: string
@@ -3316,6 +3380,7 @@ export type Database = {
         Args: { p_user_id: string }
         Returns: Json
       }
+      claim_survey_refresh: { Args: { p?: Json }; Returns: boolean }
       cleanup_expired_otps: {
         Args: Record<PropertyKey, never>
         Returns: undefined
