@@ -24,7 +24,9 @@ type AIAction =
   | 'recognize_item'
   | 'evaluate_feedback'
   | 'replenish_surveys'
-  | 'run_agent';
+  | 'run_agent'
+  | 'start_challenge'
+  | 'submit_challenge';
 
 interface AIRequest {
   action: AIAction;
@@ -42,7 +44,7 @@ async function checkRateLimit(userId: string | undefined, action: string): Promi
   const { data, error } = await supabase.rpc('check_ai_rate_limit', {
     p_user_id: userId, p_action: action, p_limit_per_minute: 10
   });
-  if (error) { console.error('Rate limit check error:', error); return { allowed: true }; }
+  if (error) { console.error('Rate limit check error:', error); return { allowed: false, message: 'Please try again shortly.' }; }
   return data as { allowed: boolean; message?: string };
 }
 
@@ -649,7 +651,7 @@ async function handleTTS(data: { text: string; voice?: string; instructions?: st
 }
 
 // ===== AUTH HELPERS =====
-const ADMIN_ACTIONS = new Set(['run_agent', 'fraud_detection', 'learning_insights', 'implementation_roadmap', 'moderate_content', 'generate_partnership']);
+const ADMIN_ACTIONS = new Set(['run_agent', 'generate_quiz', 'generate_article', 'fraud_detection', 'learning_insights', 'implementation_roadmap', 'moderate_content', 'generate_partnership']);
 const PUBLIC_ACTIONS = new Set<string>([]);
 const ALLOWED_MODELS = new Set(['google/gemini-3-flash-preview', 'google/gemini-3-pro-preview', 'openai/gpt-5', 'openai/gpt-5-mini', 'google/gemini-2.5-flash']);
 
@@ -737,9 +739,8 @@ async function evaluateFeedback(userId: string, data: any) {
 async function replenishSurveys() {
   const sb = admin();
   await sb.from('survey_bank').update({ is_active: false }).lt('expires_at', new Date().toISOString());
-  const since = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
-  const { count } = await sb.from('survey_bank').select('id', { count: 'exact', head: true }).gte('created_at', since);
-  if ((count || 0) >= 8) return { added: 0, skipped: true };
+  const { data: claimed } = await sb.rpc('claim_survey_refresh', { p: {} });
+  if (claimed !== true) return { added: 0, skipped: true };
   const { data: recent } = await sb.from('survey_bank').select('title').order('created_at', { ascending: false }).limit(60);
   const avoid = (recent || []).map((r: any) => r.title).join('; ');
   const topics = ['mobile money', 'food & groceries', 'transport', 'music & entertainment', 'school & learning', 'jobs & side hustles', 'shopping habits', 'phones & internet', 'health & fitness', 'farming', 'fashion', 'banking & savings', 'sport', 'electricity & ZESCO', 'social media'];
@@ -771,6 +772,70 @@ async function replenishSurveys() {
   if (!rows.length) return { added: 0 };
   const { data: ins } = await sb.from('survey_bank').upsert(rows, { onConflict: 'title_key', ignoreDuplicates: true }).select('id');
   return { added: ins?.length || 0 };
+}
+
+// ===== SERVER-GRADED ARTICLES & QUIZZES =====
+async function startChallenge(userId: string, data: any) {
+  const taskId = safeStr(data.taskId, 64);
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new Error('Invalid task');
+  const sb = admin();
+  const { data: task } = await sb.from('tasks').select('id,title,description,category,verification_type,quiz_data').eq('id', taskId).eq('is_active', true).maybeSingle();
+  if (!task || !['article', 'quiz', 'timed_quiz'].includes(task.verification_type)) throw new Error('Task not found');
+  const { data: existing } = await sb.from('task_challenges').select('id,content,required_seconds,time_limit_seconds,created_at')
+    .eq('user_id', userId).eq('task_id', taskId).gt('expires_at', new Date().toISOString()).lt('attempts', 2)
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+  if (existing) return { challengeId: existing.id, kind: task.verification_type, ...existing.content, requiredSeconds: existing.required_seconds, timeLimitSeconds: existing.time_limit_seconds, startedAt: existing.created_at };
+
+  let content: any; let questions: any[];
+  if (task.verification_type === 'article') {
+    const a = await generateArticle({ topic: task.title, category: task.category });
+    questions = (a.questions || []).slice(0, 3);
+    content = { title: a.title, summary: a.summary, paragraphs: (a.paragraphs || []).slice(0, 8), keyTakeaways: a.keyTakeaways || [] };
+  } else {
+    const custom = Array.isArray(task.quiz_data) ? task.quiz_data : [];
+    if (custom.length) {
+      questions = custom.slice(0, 10).map((q: any) => ({ question: q.question, options: q.options, correctAnswer: Number(q.correct_answer) }));
+    } else {
+      const qz = await generateQuiz({ topic: task.title, category: task.category, difficulty: 'medium', questionCount: 5, passPercentage: 60 });
+      questions = (qz.questions || []).slice(0, 6);
+    }
+    content = { title: task.title, summary: task.description || '' };
+  }
+  questions = questions.filter((q: any) => q?.question && Array.isArray(q.options) && q.options.length >= 2 && Number.isInteger(Number(q.correctAnswer)));
+  if (questions.length < 2) throw new Error('Could not prepare this task, please try again');
+  const publicQuestions = questions.map((q: any, i: number) => ({ id: `q${i + 1}`, question: safeStr(q.question, 400), options: q.options.slice(0, 6).map((o: any) => safeStr(o, 160)) }));
+  const words = (content.paragraphs || []).join(' ').split(/\s+/).length;
+  const requiredSeconds = task.verification_type === 'article' ? Math.min(Math.max(Math.round(words / 220 * 60 * 0.6), 40), 180) : 0;
+  const timeLimitSeconds = task.verification_type === 'timed_quiz' ? publicQuestions.length * 20 : null;
+  const full = { ...content, questions: publicQuestions };
+  const { data: row, error } = await sb.from('task_challenges').insert({
+    user_id: userId, task_id: taskId, content: full, answer_key: questions.map((q: any) => Number(q.correctAnswer)),
+    required_seconds: requiredSeconds, time_limit_seconds: timeLimitSeconds,
+  }).select('id,created_at').single();
+  if (error) throw error;
+  return { challengeId: row.id, kind: task.verification_type, ...full, requiredSeconds, timeLimitSeconds, startedAt: row.created_at };
+}
+
+async function submitChallenge(userId: string, data: any) {
+  const id = safeStr(data.challengeId, 64);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid challenge');
+  const answers = Array.isArray(data.answers) ? data.answers.slice(0, 10).map((n: any) => Math.round(Number(n))) : [];
+  const sb = admin();
+  const { data: c } = await sb.from('task_challenges').select('*').eq('id', id).eq('user_id', userId).maybeSingle();
+  if (!c || new Date(c.expires_at) < new Date()) throw new Error('This task expired, please start again');
+  if (c.attempts >= 2) return { passed: false, attemptsLeft: 0, reason: 'No attempts left. Start the task again later.' };
+  const elapsed = (Date.now() - new Date(c.created_at).getTime()) / 1000;
+  const { data: task } = await sb.from('tasks').select('verification_type').eq('id', c.task_id).single();
+  await sb.from('task_challenges').update({ attempts: c.attempts + 1 }).eq('id', id).eq('attempts', c.attempts);
+  if (elapsed < c.required_seconds) return { passed: false, attemptsLeft: 1 - c.attempts, reason: 'Finish reading the article first.' };
+  if (c.time_limit_seconds && elapsed > c.time_limit_seconds + 15) return { passed: false, attemptsLeft: 0, reason: 'Time ran out.' };
+  const key: number[] = c.answer_key;
+  const correct = key.filter((k, i) => answers[i] === k).length;
+  const need = task?.verification_type === 'article' ? Math.min(2, key.length) : Math.ceil(key.length * 0.6);
+  const passed = correct >= need;
+  await sb.from('task_verifications').insert({ user_id: userId, task_id: c.task_id, kind: task?.verification_type, passed, details: { correct, total: key.length, elapsed: Math.round(elapsed) } });
+  if (passed) await sb.from('task_challenges').update({ expires_at: new Date().toISOString() }).eq('id', id);
+  return { passed, correct, total: key.length, attemptsLeft: passed ? 0 : Math.max(0, 1 - c.attempts), reason: passed ? 'Verified' : `You got ${correct}/${key.length}. Need ${need}.` };
 }
 
 // ===== ADMIN AGENTS (real data → readable report, like the article writer) =====
@@ -928,6 +993,12 @@ serve(async (req) => {
         break;
       case 'evaluate_feedback':
         result = await evaluateFeedback(userId!, data);
+        break;
+      case 'start_challenge':
+        result = await startChallenge(userId!, data);
+        break;
+      case 'submit_challenge':
+        result = await submitChallenge(userId!, data);
         break;
       case 'replenish_surveys':
         result = await replenishSurveys();

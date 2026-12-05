@@ -5,8 +5,12 @@ import { Label } from "@/components/ui/label";
 import { Upload, X, Image, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import { uploadProof } from "./proofUpload";
 
 interface ScreenshotVerificationProps {
+  title?: string;
+  hint?: string;
+  capture?: boolean;
   taskId: string;
   userId: string;
   onComplete: (proofUrl: string) => void;
@@ -16,6 +20,9 @@ interface ScreenshotVerificationProps {
 export function ScreenshotVerification({ 
   taskId, 
   userId, 
+  title = "Upload Screenshot Proof",
+  hint = "Take a screenshot showing you completed the task",
+  capture = false,
   onComplete, 
   onCancel 
 }: ScreenshotVerificationProps) {
@@ -54,19 +61,7 @@ export function ScreenshotVerification({
 
     setUploading(true);
     try {
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${userId}/${taskId}-${Date.now()}.${fileExt}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('task-proofs')
-        .upload(fileName, file);
-
-      if (uploadError) throw uploadError;
-
-      const { data: { publicUrl } } = supabase.storage
-        .from('task-proofs')
-        .getPublicUrl(fileName);
-
+      const fileName = await uploadProof(userId, taskId, file);
       onComplete(fileName);
     } catch (error: any) {
       toast({
@@ -90,9 +85,9 @@ export function ScreenshotVerification({
   return (
     <div className="space-y-4">
       <div className="text-center space-y-2">
-        <h3 className="text-lg font-semibold">Upload Screenshot Proof</h3>
+        <h3 className="text-lg font-semibold">{title}</h3>
         <p className="text-sm text-muted-foreground">
-          Take a screenshot showing you completed the task
+          {hint}
         </p>
       </div>
 
@@ -106,7 +101,7 @@ export function ScreenshotVerification({
             Click to upload or drag and drop
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            PNG, JPG up to 5MB
+            PNG, JPG or WEBP up to 5MB
           </p>
         </div>
       ) : (
@@ -130,7 +125,8 @@ export function ScreenshotVerification({
       <Input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp"
+        {...(capture ? { capture: "environment" as const } : {})}
         onChange={handleFileChange}
         className="hidden"
       />
