@@ -19,9 +19,12 @@ import { cn } from "@/lib/utils";
 import { WeekendBreakMessage } from "@/components/WeekendBreakMessage";
 import { useDailyLimits } from "@/hooks/useDailyLimits";
 import { DailyCapReached } from "@/components/DailyCapReached";
+import { callAIService } from "@/components/task-verification/proofUpload";
+import { availableSurveys } from "@/lib/survey-rules";
 import { pinPartneredTasks } from "@/lib/task-ordering";
 
 interface GeneratedSurvey {
+  id: string;
   title: string;
   description: string;
   estimatedMinutes: number;
@@ -62,7 +65,8 @@ export default function Surveys() {
   const [submitting, setSubmitting] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [generatingSurveys, setGeneratingSurveys] = useState(false);
-  const [aiSurveys, setAiSurveys] = useState<GeneratedSurvey[]>([]);
+  const [startedAt, setStartedAt] = useState<number>(0);
+  const [awardedPoints, setAwardedPoints] = useState(0);
 
   // Fetch user data
   const { data: userData } = useQuery({
@@ -87,6 +91,7 @@ export default function Surveys() {
         .from('tasks')
         .select('*')
         .eq('is_active', true)
+        .eq('approval_status', 'approved')
         .in('category', ['survey', 'market_research', 'feedback', 'research'])
         .order('points_reward', { ascending: false });
       
@@ -97,6 +102,7 @@ export default function Surveys() {
         .from('tasks')
         .select('*')
         .eq('is_active', true)
+        .eq('approval_status', 'approved')
         .in('verification_type', ['survey', 'ai_survey'])
         .order('points_reward', { ascending: false });
       
@@ -129,37 +135,50 @@ export default function Surveys() {
     enabled: !!user?.id,
   });
 
-  // Generate AI surveys on load
-  useEffect(() => {
-    if (userData && aiSurveys.length === 0 && !generatingSurveys) {
-      generateAISurveys();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userData]);
+  const { data: answered = [] } = useQuery({
+    queryKey: ['survey-answers', user?.id],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('survey_responses').select('survey_id,survey_title').eq('user_id', user?.id || '');
+      if (error) throw error;
+      return data || [];
+    }, enabled: !!user?.id,
+  });
+  const { data: bank = [], isLoading: loadingBank, error: bankError } = useQuery({
+    queryKey: ['survey-bank'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('survey_bank').select('*').eq('is_active', true).gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false }).limit(120);
+      if (error) throw error;
+      return (data || []).map(r => ({ id: r.id, task_id: r.task_id, title: r.title, description: r.description || '', category: r.category, estimatedMinutes: r.estimated_minutes, questions: r.questions as unknown as GeneratedSurvey['questions'], points_reward: 15 }));
+    }, enabled: !!user?.id, refetchInterval: 60000,
+  });
+  const aiSurveys = availableSurveys(bank.filter(s => !s.task_id), answered);
+  const answeredTaskIds = new Set(bank.filter(s => s.task_id && answered.some(a => a.survey_id === s.id || a.survey_title.toLowerCase() === s.title.toLowerCase())).map(s => s.task_id));
 
   const generateAISurveys = async () => {
+    if (generatingSurveys) return;
     setGeneratingSurveys(true);
-    const categories = ['market_research', 'lifestyle', 'technology', 'entertainment'];
-    const surveys: GeneratedSurvey[] = [];
+    try {
+      await callAIService('replenish_surveys', {});
+      await queryClient.invalidateQueries({ queryKey: ['survey-bank'] });
+    } catch (e: any) { toast({ title: 'Survey refresh unavailable', description: e.message, variant: 'destructive' }); }
+    finally { setGeneratingSurveys(false); }
+  };
+  useEffect(() => {
+    if (!user?.id) return;
+    generateAISurveys();
+    const timer = window.setInterval(generateAISurveys, 3 * 3600000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
-    for (const category of categories) {
-      const survey = await generateSurvey(
-        category,
-        userData?.level || 1,
-        category,
-        []
-      );
-      if (survey) {
-        surveys.push({
-          ...survey,
-          category,
-          points_reward: 15,
-        });
-      }
-    }
-
-    setAiSurveys(surveys);
-    setGeneratingSurveys(false);
+  const startPartner = async (task: SurveyTask) => {
+    if (!canDoActivity('surveys')) return;
+    setGeneratingSurveys(true);
+    try {
+      const r = await callAIService<any>('start_partner_survey', { taskId: task.id });
+      handleStartSurvey({ id: r.id, title: r.title, description: r.description || '', category: r.category, estimatedMinutes: r.estimated_minutes, questions: r.questions, points_reward: 15 });
+    } catch (e: any) { toast({ title: 'Survey unavailable', description: e.message, variant: 'destructive' }); }
+    finally { setGeneratingSurveys(false); }
   };
 
   const handleStartSurvey = (survey: GeneratedSurvey) => {
@@ -171,6 +190,10 @@ export default function Surveys() {
       });
       return;
     }
+    if (answered.some(a => a.survey_id === survey.id || a.survey_title.toLowerCase() === survey.title.toLowerCase())) {
+      toast({title:'Already answered', description:'Choose a different survey.'}); return;
+    }
+    setStartedAt(Date.now());
     setActiveSurvey(survey);
     setCurrentQuestion(0);
     setAnswers({});
@@ -223,10 +246,10 @@ export default function Surveys() {
         p_user_id: user?.id,
         p_points: points,
         p_survey_title: survey.title,
-        p_survey_id: `ai_${survey.category}_${Date.now()}`,
+        p_survey_id: survey.id,
         p_questions: formattedQuestions,
         p_responses: formattedResponses,
-        p_completion_time: survey.estimatedMinutes * 60
+        p_completion_time: Math.floor((Date.now() - startedAt) / 1000)
       });
 
       if (error) throw error;
@@ -241,6 +264,7 @@ export default function Surveys() {
     onSuccess: (points) => {
       setSubmitting(false);
       setCompleted(true);
+      setAwardedPoints(points);
       fireConfetti();
       toast({
         title: "Survey Complete! 🎉",
@@ -251,6 +275,8 @@ export default function Surveys() {
       queryClient.invalidateQueries({ queryKey: ['recent-activities'] });
       queryClient.invalidateQueries({ queryKey: ['daily-activity-status'] });
       queryClient.invalidateQueries({ queryKey: ['completed-surveys'] });
+      queryClient.invalidateQueries({ queryKey: ['survey-answers'] });
+      queryClient.invalidateQueries({ queryKey: ['survey-bank'] });
     },
     onError: (error: any) => {
       setSubmitting(false);
@@ -306,7 +332,7 @@ export default function Surveys() {
               </div>
               <h2 className="text-2xl font-bold text-green-500">Thank You!</h2>
               <p className="text-muted-foreground max-w-xs mx-auto">
-                Your responses have been recorded. You've earned {activeSurvey.points_reward} points!
+                Your responses have been recorded. You've earned {awardedPoints} points!
               </p>
               <Button onClick={handleExitSurvey} className="mt-6">
                 Back to Surveys
@@ -513,24 +539,24 @@ export default function Surveys() {
           </TabsList>
 
           <TabsContent value="ai" className="space-y-4 mt-4">
-            {generatingSurveys || aiLoading ? (
+            {loadingBank ? (
               <div className="flex flex-col items-center justify-center py-12 space-y-4">
                 <Loader2 className="w-8 h-8 animate-spin text-primary" />
-                <p className="text-muted-foreground">Generating personalized surveys...</p>
+                <p className="text-muted-foreground">Loading surveys...</p>
               </div>
             ) : aiSurveys.length === 0 ? (
               <Card className="border-dashed">
                 <CardContent className="flex flex-col items-center justify-center py-12 space-y-4">
                   <Sparkles className="w-12 h-12 text-muted-foreground" />
                   <p className="text-muted-foreground text-center">
-                    No AI surveys available. Click refresh to generate new ones.
+                    You’re all caught up. Fresh surveys arrive regularly.
                   </p>
                   <Button onClick={generateAISurveys}>Generate Surveys</Button>
                 </CardContent>
               </Card>
             ) : (
               aiSurveys.map((survey, index) => (
-                <Card key={index} className="hover:border-primary/50 transition-colors cursor-pointer" onClick={() => handleStartSurvey(survey)}>
+                <Card key={survey.id} className="hover:border-primary/50 transition-colors cursor-pointer" onClick={() => handleStartSurvey(survey)}>
                   <CardHeader className="pb-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex-1">
@@ -582,9 +608,9 @@ export default function Surveys() {
             ) : (
               (surveyTasks || [])
                 .filter(t => t.source === 'partner')
-                .filter(t => !(completedSurveys || []).includes(t.id))
+                .filter(t => !(completedSurveys || []).includes(t.id) && !answeredTaskIds.has(t.id))
                 .map((task) => (
-                  <Card key={task.id} className="hover:border-primary/50 transition-colors">
+                  <Card key={task.id} className="hover:border-primary/50 transition-colors cursor-pointer" onClick={() => !generatingSurveys && startPartner(task)}>
                     <CardHeader className="pb-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex-1">
@@ -594,7 +620,7 @@ export default function Surveys() {
                           </CardDescription>
                         </div>
                         <Badge className="bg-primary/10 text-primary shrink-0">
-                          +{task.points_reward} pts
+                          +15 pts
                         </Badge>
                       </div>
                     </CardHeader>
@@ -617,20 +643,8 @@ export default function Surveys() {
           </TabsContent>
         </Tabs>
 
-        {/* Info card */}
-        <Card className="bg-muted/30 border-dashed">
-          <CardContent className="p-4">
-            <div className="flex gap-3">
-              <FileText className="w-5 h-5 text-primary shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="text-sm font-medium">How Surveys Work</p>
-                <p className="text-xs text-muted-foreground">
-                  Complete AI-generated or partner surveys to earn points. AI surveys are personalized based on your profile and refresh regularly. Partner surveys come from research organizations and may offer higher rewards.
-                </p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+        {bankError && <p className="text-sm text-destructive">Surveys couldn't load. Please refresh.</p>}
+
       </div>
     </div>
   );

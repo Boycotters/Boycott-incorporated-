@@ -2126,6 +2126,7 @@ export type Database = {
           id: string
           is_active: boolean
           questions: NonNullable<Json>
+          task_id: string | null
           title: string
           title_key: string
         }
@@ -2139,6 +2140,7 @@ export type Database = {
           id?: string
           is_active?: boolean
           questions?: NonNullable<Json>
+          task_id?: string | null
           title: string
           title_key: string
         }
@@ -2151,10 +2153,19 @@ export type Database = {
           id?: string
           is_active?: boolean
           questions?: NonNullable<Json>
+          task_id?: string | null
           title?: string
           title_key?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "survey_bank_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       survey_responses: {
         Row: {

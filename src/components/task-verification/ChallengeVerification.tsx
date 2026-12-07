@@ -114,10 +114,10 @@ export function ChallengeVerification({ taskId, onComplete, onCancel }: Props) {
           <p className="text-sm font-medium">{qi + 1}. {q.question}</p>
           <div className="grid gap-2">
             {q.options.map((o, oi) => (
-              <button key={oi} type="button" onClick={() => setAnswers((a) => { const n = [...a]; n[qi] = oi; return n; })}
-                className={cn("text-left text-sm rounded-xl border-2 px-3 py-2 transition-colors", answers[qi] === oi ? "border-primary bg-primary/5" : "border-border hover:border-primary/40")}>
+              <Button variant="outline" key={oi} type="button" onClick={() => setAnswers((a) => { const n = [...a]; n[qi] = oi; return n; })}
+                className={cn("h-auto justify-start whitespace-normal text-left text-sm rounded-xl border-2 px-3 py-2 transition-colors", answers[qi] === oi ? "border-primary bg-primary/5" : "border-border hover:border-primary/40")}>
                 {o}
-              </button>
+              </Button>
             ))}
           </div>
         </div>

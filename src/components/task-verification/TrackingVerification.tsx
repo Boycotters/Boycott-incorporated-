@@ -17,7 +17,7 @@ export function TrackingVerification({ metric = "videos_watched", target = 1, on
   const navigate = useNavigate();
   const { data } = useDailyLimits();
   const m = METRICS[metric] || METRICS.videos_watched;
-  const have = Number((data as any)?.[m.key]?.count ?? (data as any)?.[m.key]?.used ?? 0);
+  const have = Number(data?.[m.key]?.completed ?? 0);
   const done = have >= target;
   return (
     <div className="space-y-4 text-center">

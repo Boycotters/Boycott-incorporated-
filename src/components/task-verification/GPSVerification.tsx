@@ -7,7 +7,7 @@ interface GPSVerificationProps {
   taskId: string;
   taskTitle?: string;
   targetLocation?: { lat: number; lng: number; radius: number; name: string };
-  onComplete: () => void;
+  onComplete: (coordinates: { lat: number; lng: number; accuracy: number }) => void;
   onCancel: () => void;
 }
 
@@ -63,7 +63,7 @@ export function GPSVerification({
         setTimeout(() => {
           if (dist <= target.radius) {
             setStatus('success');
-            setTimeout(() => onComplete(), 1500);
+            setTimeout(() => onComplete({ lat: latitude, lng: longitude, accuracy: position.coords.accuracy }), 1500);
           } else {
             setStatus('failed');
             setError(`You are ${(dist / 1000).toFixed(1)}km away from the required location (${target.name})`);

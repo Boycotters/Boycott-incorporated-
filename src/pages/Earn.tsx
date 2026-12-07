@@ -18,6 +18,7 @@ import { TaskVerificationModal } from "@/components/task-verification";
 import { useConfetti } from "@/hooks/useConfetti";
 import { useDailyLimits } from "@/hooks/useDailyLimits";
 import { DailyCapReached } from "@/components/DailyCapReached";
+import { isFeedTask, taskTypeLabel } from "@/lib/task-types";
 import { orderEarnTasks } from "@/lib/task-ordering";
 
 const iconMap: Record<string, any> = {
@@ -38,7 +39,8 @@ const verificationIcons: Record<string, any> = {
   url: Link2,
   timer: Clock,
   instant: Zap,
-  article: BookOpen,
+  article: BookOpen, photo: Camera, voice: MessageCircle, gps: Target, image_recognition: Camera,
+  quiz: BookOpen, timed_quiz: Timer, tracking: Target, feedback: MessageCircle,
 };
 
 interface Task {
@@ -55,6 +57,7 @@ interface Task {
   quiz_data?: any;
   business_campaign_id?: string | null;
   priority?: number | null;
+  task_config?: any;
 }
 
 interface LoginStreakResult {
@@ -381,7 +384,7 @@ export default function Earn() {
         .order('points_reward', { ascending: false });
       
       if (error) throw error;
-      return data as Task[];
+      return (data || []).filter(isFeedTask) as Task[];
     },
   });
 
@@ -548,14 +551,7 @@ export default function Earn() {
     }
   };
 
-  const getVerificationLabel = (type: string | null) => {
-    switch (type) {
-      case 'screenshot': return 'Screenshot';
-      case 'url': return 'Link';
-      case 'timer': return 'Timer';
-      default: return 'Instant';
-    }
-  };
+  const getVerificationLabel = taskTypeLabel;
 
   if (isLoading) {
     return (
@@ -990,6 +986,7 @@ export default function Earn() {
           points_reward: selectedTask.points_reward,
           description: selectedTask.description,
           category: selectedTask.category,
+          task_config: selectedTask.task_config || {},
         } : null}
         userId={user?.id || ''}
         onVerificationComplete={handleVerificationComplete}

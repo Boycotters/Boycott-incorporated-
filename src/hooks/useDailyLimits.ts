@@ -38,7 +38,7 @@ export function useDailyLimits() {
   useEffect(() => {
     if (!user?.id) return;
     const channel = supabase
-      .channel(`daily-limits-${user.id}`)
+      .channel(`daily-limits-${user.id}-${Math.random().toString(36).slice(2)}`)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
@@ -52,7 +52,7 @@ export function useDailyLimits() {
   }, [user?.id, queryClient]);
 
   const canDoActivity = (type: 'partnered_tasks' | 'regular_tasks' | 'surveys' | 'videos' | 'games') => {
-    if (!data) return true;
+    if (!data) return false;
     
     // Block on weekends without campaign
     if (data.is_weekend && !data.has_campaign) return false;

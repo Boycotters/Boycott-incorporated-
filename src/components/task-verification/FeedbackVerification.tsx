@@ -27,9 +27,9 @@ export function FeedbackVerification({ taskId, product, onComplete, onCancel }: 
       <p className="text-sm text-muted-foreground text-center">Rate and review: <span className="font-medium text-foreground">{product}</span></p>
       <div className="flex justify-center gap-1">
         {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} type="button" onClick={() => setRating(n)} aria-label={`${n} stars`}>
+          <Button variant="ghost" size="icon" key={n} type="button" onClick={() => setRating(n)} aria-label={`${n} stars`}>
             <Star className={cn("w-8 h-8", n <= rating ? "fill-primary text-primary" : "text-muted-foreground")} />
-          </button>
+          </Button>
         ))}
       </div>
       <Textarea value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} rows={5} placeholder="What did you like? What should be better? Be specific…" />

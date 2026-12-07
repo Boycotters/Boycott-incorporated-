@@ -1,10 +1,9 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { streamChatCompletion, GatewayError } from "npm:@lovable.dev/ai-gateway@0.1.21";
+import type {} from "../_shared/ai-gateway/models.d.ts";
+import { z } from "npm:zod@3";
 
 type AIAction = 
   | 'generate_survey' 
@@ -34,7 +33,6 @@ interface AIRequest {
   userId?: string;
 }
 
-const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 
@@ -52,62 +50,39 @@ async function checkRateLimit(userId: string | undefined, action: string): Promi
 const PRIMARY_MODEL = 'google/gemini-3-flash-preview';
 const FALLBACK_MODEL = 'openai/gpt-5-mini';
 
-async function gatewayFetch(body: any) {
-  return await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${LOVABLE_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
+type Message = { role: 'system' | 'user' | 'assistant'; content: string | ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] };
+type FunctionTool = { type: 'function'; function: { name: string; description?: string; parameters: Record<string, unknown> } };
+
+// The SDK authenticates server-side and consumes the provider stream to completion.
+async function gatewayFetch(body: { model?: string; messages: Message[]; tools?: FunctionTool[]; tool_choice?: unknown; stream?: boolean }) {
+  let messages = body.messages;
+  const functionName = body.tools?.[0]?.function.name;
+  if (functionName && body.tools) {
+    messages = [...messages, { role: 'system', content: `Return ONLY a valid JSON object matching this schema. Do not include markdown fences. Schema: ${JSON.stringify(body.tools[0].function.parameters)}` }];
+  }
+  const fields = { messages, ...(functionName ? { response_format: { type: 'json_object' as const } } : {}) };
+  const stream = body.model === 'openai/gpt-5'
+    ? await streamChatCompletion({ ...fields, model: 'openai/gpt-5' })
+    : body.model === 'openai/gpt-5-mini'
+    ? await streamChatCompletion({ ...fields, model: 'openai/gpt-5-mini' })
+    : body.model === 'google/gemini-3.1-pro-preview'
+    ? await streamChatCompletion({ ...fields, model: 'google/gemini-3.1-pro-preview' })
+    : await streamChatCompletion({ ...fields, model: 'google/gemini-3-flash-preview' });
+  let content = '';
+  for await (const event of stream) {
+    if ('choices' in event) content += event.choices?.[0]?.delta?.content || '';
+  }
+  if (!content) throw new Error('The AI returned no content. Please try again.');
+  return Response.json({ choices: [{ message: { content, ...(functionName ? { tool_calls: [{ function: { name: functionName, arguments: content } }] } : {}) } }] });
 }
 
-async function callAI(systemPrompt: string, userPrompt: string, useTools = false, tools?: any[], stream = false, modelOverride?: string) {
-  const body: any = {
-    model: modelOverride || PRIMARY_MODEL,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt }
-    ],
-  };
-
-  if (useTools && tools) {
-    body.tools = tools;
-    body.tool_choice = { type: 'function', function: { name: tools[0].function.name } };
-  }
-
-  if (stream) {
-    body.stream = true;
-  }
-
-  let response = await gatewayFetch(body);
-
-  // Auto-fallback to OpenAI on rate-limit (429) or credits (402)
-  if (!response.ok && (response.status === 429 || response.status === 402) && body.model !== FALLBACK_MODEL) {
-    console.warn(`Primary model ${body.model} returned ${response.status}, falling back to ${FALLBACK_MODEL}`);
-    body.model = FALLBACK_MODEL;
-    response = await gatewayFetch(body);
-  }
-
-  if (!response.ok) {
-    const error = await response.text();
-    console.error('AI Gateway error:', response.status, error);
-    throw new Error(`AI Gateway error: ${response.status}`);
-  }
-
-  if (stream) {
-    return response;
-  }
-
+async function callAI(systemPrompt: string, userPrompt: string, useTools = false, tools?: FunctionTool[], stream = false, modelOverride?: string) {
+  const response = await gatewayFetch({ model: modelOverride || PRIMARY_MODEL, messages: [
+    { role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt },
+  ], ...(useTools && tools ? { tools } : {}) });
   const result = await response.json();
-  
-  if (useTools && result.choices?.[0]?.message?.tool_calls) {
-    const toolCall = result.choices[0].message.tool_calls[0];
-    return JSON.parse(toolCall.function.arguments);
-  }
-  
-  return result.choices?.[0]?.message?.content || '';
+  if (useTools) return JSON.parse(result.choices[0].message.content);
+  return result.choices[0].message.content;
 }
 
 // ===== EXISTING HANDLERS =====
@@ -426,10 +401,7 @@ Rules:
 
 ${data.userContext ? `User context: Level ${data.userContext.level}, VIP: ${data.userContext.vipTier}, Points: ${data.userContext.totalPoints}, Streak: ${data.userContext.streak} days` : ''}`;
 
-  const messages = [
-    { role: 'system', content: systemPrompt },
-    ...data.messages.map(m => ({ role: m.role, content: m.content }))
-  ];
+  const messages: Message[] = [{ role: 'system', content: systemPrompt }, ...data.messages.slice(-20).map(m => ({ role: m.role === 'assistant' ? 'assistant' as const : 'user' as const, content: safeStr(m.content, 4000) }))];
 
   // Try OpenAI GPT-5 first for richer answers, fall back to Gemini on rate-limit/credits
   const tryModel = async (model: string) => gatewayFetch({ model, messages });
@@ -613,47 +585,10 @@ Provide detailed phases, timelines, costs, and risks.`,
   );
 }
 
-// Text-to-speech via Lovable AI Gateway (OpenAI TTS-compatible)
-// Uses gpt-4o-mini-tts with conversational instructions for a smoother,
-// more human-sounding delivery than the default monotone read.
-async function handleTTS(data: { text: string; voice?: string; instructions?: string }) {
-  const voice = data.voice || 'shimmer';
-  const instructions =
-    data.instructions ||
-    'Speak in a warm, friendly, conversational tone. Sound like a helpful human assistant — natural pacing, light intonation, never robotic. Use subtle pauses for clarity.';
-
-  const response = await fetch('https://ai.gateway.lovable.dev/v1/audio/speech', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${LOVABLE_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'openai/gpt-4o-mini-tts',
-      voice,
-      input: (data.text || '').slice(0, 4000),
-      instructions,
-      response_format: 'mp3',
-      speed: 1.0,
-    }),
-  });
-  if (!response.ok) {
-    const err = await response.text();
-    console.error('TTS error:', response.status, err);
-    throw new Error(`TTS error: ${response.status}`);
-  }
-  const buf = await response.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-  const audioBase64 = btoa(binary);
-  return { audio: audioBase64, mime: 'audio/mpeg' };
-}
-
 // ===== AUTH HELPERS =====
 const ADMIN_ACTIONS = new Set(['run_agent', 'generate_quiz', 'generate_article', 'fraud_detection', 'learning_insights', 'implementation_roadmap', 'moderate_content', 'generate_partnership']);
 const PUBLIC_ACTIONS = new Set<string>([]);
-const ALLOWED_MODELS = new Set(['google/gemini-3-flash-preview', 'google/gemini-3-pro-preview', 'openai/gpt-5', 'openai/gpt-5-mini', 'google/gemini-2.5-flash']);
+const ALLOWED_MODELS = new Set(['google/gemini-3-flash-preview', 'google/gemini-3.1-pro-preview', 'openai/gpt-5', 'openai/gpt-5-mini', 'google/gemini-2.5-flash']);
 
 function admin() { return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY); }
 
@@ -667,7 +602,7 @@ async function getCaller(req: Request): Promise<string | null> {
 }
 
 async function isAdmin(userId: string) {
-  const { data } = await admin().rpc('is_admin', { _user_id: userId });
+  const { data } = await admin().rpc('is_admin', { p_user_id: userId });
   return data === true;
 }
 
@@ -774,6 +709,24 @@ async function replenishSurveys() {
   return { added: ins?.length || 0 };
 }
 
+async function startPartnerSurvey(data: any) {
+  const taskId = safeStr(data.taskId, 64);
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new Error('Invalid survey');
+  const sb = admin();
+  const { data: existing } = await sb.from('survey_bank').select('*').eq('task_id', taskId).eq('is_active', true).gt('expires_at', new Date().toISOString()).maybeSingle();
+  if (existing) return existing;
+  const { data: task } = await sb.from('tasks').select('id,title,category,description').eq('id', taskId).eq('verification_type', 'survey').eq('is_active', true).eq('approval_status', 'approved').maybeSingle();
+  if (!task) throw new Error('Survey not found');
+  const generated = await generateSurvey({ taskType: task.title, category: task.category, userLevel: 1, previousAnswers: [] });
+  const questions = (generated.questions || []).slice(0, 8).map((q: any, i: number) => ({ ...q, id: `q${i + 1}`, required: true }));
+  if (questions.length < 3) throw new Error('Could not prepare survey');
+  const row = { task_id: taskId, title: task.title, title_key: `task:${taskId}`, description: task.description, category: task.category || 'research', questions, estimated_minutes: 3, expires_at: new Date(Date.now() + 30 * 864e5).toISOString() };
+  const { error } = await sb.from('survey_bank').upsert(row, { onConflict: 'title_key', ignoreDuplicates: true });
+  if (error) throw error;
+  const { data: saved } = await sb.from('survey_bank').select('*').eq('task_id', taskId).single();
+  return saved;
+}
+
 // ===== SERVER-GRADED ARTICLES & QUIZZES =====
 async function startChallenge(userId: string, data: any) {
   const taskId = safeStr(data.taskId, 64);
@@ -861,7 +814,7 @@ async function collectSnapshot() {
     sb.from('users').select('id', { count: 'exact', head: true }),
     sb.from('user_tasks').select('task_id,user_id,completed_at,proof_url').eq('status', 'completed').gte('completed_at', weekAgo).limit(500),
     sb.from('daily_activity_limits').select('user_id,total_points_earned,videos_watched,games_played,surveys_completed,regular_tasks_completed,ai_tasks_completed').eq('activity_date', today).limit(300),
-    sb.from('withdrawals').select('user_id,amount,status,created_at').gte('created_at', weekAgo).limit(200),
+    sb.from('withdrawals').select('user_id,points_amount,status,created_at').gte('created_at', weekAgo).limit(200),
     sb.from('point_transfers').select('sender_id,recipient_id,amount,status,created_at').gte('created_at', weekAgo).limit(200),
     sb.from('survey_responses').select('survey_title,responses,created_at').order('created_at', { ascending: false }).limit(25),
     sb.from('task_verifications').select('kind,passed,details,created_at').order('created_at', { ascending: false }).limit(40),
@@ -923,23 +876,24 @@ serve(async (req) => {
   }
 
   try {
-    if (!LOVABLE_API_KEY) {
-      throw new Error('LOVABLE_API_KEY is not configured');
-    }
-
-    const body = await req.json().catch(() => ({})) as AIRequest;
-    const action = body.action as string;
-    const data = (body.data && typeof body.data === 'object') ? body.data : {};
+    const RequestSchema = z.object({
+      action: z.enum(['generate_survey','verify_content','recommend_tasks','moderate_content','analyze_user','generate_partnership','generate_quiz','generate_article','chatbot','fraud_detection','sentiment_analysis','learning_insights','implementation_roadmap','recognize_item','evaluate_feedback','replenish_surveys','run_agent','start_challenge','submit_challenge','start_partner_survey']),
+      data: z.record(z.unknown()).default({}),
+    });
+    if (req.method !== 'POST') return new Response(JSON.stringify({ success:false, error:'Use POST' }), { status:405, headers:{...corsHeaders,'Content-Type':'application/json'} });
+    const text = await req.text();
+    if (text.length > 60000) return new Response(JSON.stringify({success:false,error:'Request too large'}), {status:413,headers:{...corsHeaders,'Content-Type':'application/json'}});
+    let json: unknown;
+    try { json=JSON.parse(text); } catch { return new Response(JSON.stringify({success:false,error:'Invalid JSON'}), {status:400,headers:{...corsHeaders,'Content-Type':'application/json'}}); }
+    const parsed = RequestSchema.safeParse(json);
+    if (!parsed.success) return new Response(JSON.stringify({success:false,error:'Invalid request'}), {status:400,headers:{...corsHeaders,'Content-Type':'application/json'}});
+    const {action, data} = parsed.data;
     const userId = await getCaller(req);
-    if (!userId && !PUBLIC_ACTIONS.has(action)) {
-      return new Response(JSON.stringify({ success: false, error: 'Please sign in' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-    }
-    if (ADMIN_ACTIONS.has(action) && !(await isAdmin(userId!))) {
-      return new Response(JSON.stringify({ success: false, error: 'Admins only' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-    }
+    if (!userId) return new Response(JSON.stringify({success:false,error:'Please sign in'}), {status:401,headers:{...corsHeaders,'Content-Type':'application/json'}});
+    if (ADMIN_ACTIONS.has(action) && !(await isAdmin(userId))) return new Response(JSON.stringify({success:false,error:'Admins only'}), {status:403,headers:{...corsHeaders,'Content-Type':'application/json'}});
     console.log(`AI Service: Processing "${action}"`);
 
-    const rateLimitResult = await checkRateLimit(userId, action);
+    const rateLimitResult = await checkRateLimit(userId, 'all_ai_requests');
     if (!rateLimitResult.allowed) {
       return new Response(JSON.stringify({ 
         success: false, error: rateLimitResult.message || 'Rate limit exceeded.' 
@@ -989,25 +943,25 @@ serve(async (req) => {
         result = await handleImplementationRoadmap(data as any);
         break;
       case 'recognize_item':
-        result = await recognizeItem(userId!, data);
+        result = await recognizeItem(userId, data);
         break;
       case 'evaluate_feedback':
-        result = await evaluateFeedback(userId!, data);
+        result = await evaluateFeedback(userId, data);
+        break;
+      case 'start_partner_survey':
+        result = await startPartnerSurvey(data);
         break;
       case 'start_challenge':
-        result = await startChallenge(userId!, data);
+        result = await startChallenge(userId, data);
         break;
       case 'submit_challenge':
-        result = await submitChallenge(userId!, data);
+        result = await submitChallenge(userId, data);
         break;
       case 'replenish_surveys':
         result = await replenishSurveys();
         break;
       case 'run_agent':
         result = await runAgent(data);
-        break;
-      case 'tts':
-        result = await handleTTS(data as any);
         break;
       default:
         throw new Error(`Unknown action: ${action}`);
@@ -1021,6 +975,7 @@ serve(async (req) => {
   } catch (error) {
     console.error('AI Service error:', error);
     const err = error as Error;
+    if (error instanceof GatewayError) return new Response(JSON.stringify({success:false,error:error.httpStatus === 402 ? 'AI credits are exhausted.' : error.httpStatus === 429 ? 'AI is busy. Try again later.' : 'AI could not complete this request.',requestId:error.ids}), {status:error.httpStatus || 502,headers:{...corsHeaders,'Content-Type':'application/json'}});
     
     if (err.message?.includes('429')) {
       return new Response(JSON.stringify({ success: false, error: 'Rate limit exceeded. Please try again.' }), {

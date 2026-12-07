@@ -30,9 +30,9 @@ export function ItemRecognitionVerification({ taskId, userId, item, onComplete, 
         <p className="text-sm text-muted-foreground">Take a photo that clearly shows:</p>
         <p className="font-medium">{item}</p>
       </div>
-      <button type="button" onClick={() => input.current?.click()} className="w-full border-2 border-dashed border-border rounded-xl p-4 text-sm text-muted-foreground hover:border-primary/50">
+      <Button variant="outline" type="button" onClick={() => input.current?.click()} className="w-full border-2 border-dashed border-border rounded-xl p-4 text-sm text-muted-foreground hover:border-primary/50">
         {preview ? <img src={preview} alt="Your photo" className="max-h-56 mx-auto rounded-lg object-contain" /> : "Tap to take or choose a photo"}
-      </button>
+      </Button>
       <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden"
         onChange={(e) => { const f = e.target.files?.[0]; if (f) { setFile(f); setPreview(URL.createObjectURL(f)); setResult(null); } }} />
       {result && (
@@ -45,7 +45,7 @@ export function ItemRecognitionVerification({ taskId, userId, item, onComplete, 
       <div className="flex gap-2">
         <Button variant="outline" className="flex-1" onClick={onCancel}>Cancel</Button>
         {result?.passed && result.path
-          ? <Button className="flex-1" onClick={() => onComplete(result.path!)}>Claim points</Button>
+          ? <Button className="flex-1" onClick={() => result.path && onComplete(result.path)}>Claim points</Button>
           : <Button className="flex-1" disabled={!file || busy} onClick={check}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : "Check photo"}</Button>}
       </div>
     </div>
