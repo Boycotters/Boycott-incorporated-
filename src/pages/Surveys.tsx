@@ -10,7 +10,6 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/hooks/useAuth";
-import { useAI } from "@/hooks/useAI";
 import { useToast } from "@/hooks/use-toast";
 import { useConfetti } from "@/hooks/useConfetti";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -55,7 +54,6 @@ export default function Surveys() {
   const { toast } = useToast();
   const { fireConfetti } = useConfetti();
   const queryClient = useQueryClient();
-  const { generateSurvey, loading: aiLoading } = useAI();
   const { isWeekendBlocked, hasCampaign, canDoActivity, data: limitsData, hasReachedDailyCap, totalPointsEarned, maxDailyPoints } = useDailyLimits();
 
   const [activeTab, setActiveTab] = useState<"available" | "active">("available");
@@ -516,9 +514,9 @@ export default function Surveys() {
             variant="outline" 
             size="sm" 
             onClick={generateAISurveys}
-            disabled={generatingSurveys || aiLoading}
+            disabled={generatingSurveys}
           >
-            <RefreshCw className={cn("w-4 h-4 mr-1", (generatingSurveys || aiLoading) && "animate-spin")} />
+            <RefreshCw className={cn("w-4 h-4 mr-1", generatingSurveys && "animate-spin")} />
             Refresh
           </Button>
         </div>

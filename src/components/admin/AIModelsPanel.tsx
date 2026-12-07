@@ -11,7 +11,7 @@ import { Progress } from '@/components/ui/progress';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { useAI } from '@/hooks/useAI';
+import { callAIService } from '@/components/task-verification/proofUpload';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
@@ -27,6 +27,7 @@ interface AIModel {
   lastUsed: string;
   capabilities: string[];
   action?: string;
+  model?: string;
 }
 
 const AI_MODELS: AIModel[] = [
@@ -174,7 +175,7 @@ const AI_MODELS: AIModel[] = [
     action: 'analyze_user',
   },
   {
-    id: 'gpt5-reasoner',
+    id: 'gpt5-reasoner', model: 'openai/gpt-5',
     name: 'GPT-5 Deep Reasoner',
     description: 'OpenAI GPT-5 model for complex reasoning, strategic planning, and high-stakes content review.',
     icon: Brain,
@@ -187,7 +188,7 @@ const AI_MODELS: AIModel[] = [
     action: 'chatbot',
   },
   {
-    id: 'gpt5-mini-fast',
+    id: 'gpt5-mini-fast', model: 'openai/gpt-5-mini',
     name: 'GPT-5 Mini (Fast)',
     description: 'OpenAI GPT-5 Mini — fast, cost-efficient backbone for short replies and structured output.',
     icon: Zap,
@@ -200,9 +201,9 @@ const AI_MODELS: AIModel[] = [
     action: 'chatbot',
   },
   {
-    id: 'gemini-3-pro',
+    id: 'gemini-3-pro', model: 'google/gemini-3.1-pro-preview',
     name: 'Gemini 3 Pro',
-    description: 'Google Gemini 3 Pro — long-context, multimodal flagship for documents, images, and synthesis.',
+    description: 'Google Gemini 3.1 Pro — long-context, multimodal flagship for documents, images, and synthesis.',
     icon: Sparkles,
     status: 'active',
     category: 'Multimodal',
@@ -213,7 +214,7 @@ const AI_MODELS: AIModel[] = [
     action: 'chatbot',
   },
   {
-    id: 'gemini-3-flash',
+    id: 'gemini-3-flash', model: 'google/gemini-3-flash-preview',
     name: 'Gemini 3 Flash',
     description: 'Google Gemini 3 Flash — default high-throughput model powering most app AI features.',
     icon: Zap,
@@ -225,30 +226,8 @@ const AI_MODELS: AIModel[] = [
     capabilities: ['Fast', 'Multimodal', 'Tool calling', 'Default'],
     action: 'chatbot',
   },
-  {
-    id: 'gemini-3-pro-image',
-    name: 'Gemini 3 Pro Image Gen',
-    description: 'Google image generation/editing model for marketing creatives, reward art, and AI banners.',
-    icon: Eye,
-    status: 'active',
-    category: 'Creative',
-    accuracy: 90,
-    requestsToday: 0,
-    lastUsed: 'Active',
-    capabilities: ['Text-to-image', 'Image editing', 'Brand creatives', 'Marketing'],
-  },
-  {
-    id: 'openai-tts',
-    name: 'OpenAI Voice (TTS)',
-    description: 'gpt-4o-mini-tts with steerable instructions — powers the smooth human-sounding chatbot voice.',
-    icon: MessageCircle,
-    status: 'active',
-    category: 'Voice',
-    accuracy: 94,
-    requestsToday: 0,
-    lastUsed: 'Active',
-    capabilities: ['Natural voices', 'Tone control', 'Multi-voice', 'Realtime read-aloud'],
-  },
+
+
 ];
 
 export function AIModelsPanel() {
@@ -256,20 +235,7 @@ export function AIModelsPanel() {
   const [testInput, setTestInput] = useState('');
   const [testResult, setTestResult] = useState<any>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const {
-    generateSurvey,
-    verifyContent,
-    recommendTasks,
-    moderateContent,
-    analyzeUser,
-    generatePartnership,
-    chatbot,
-    analyzeSentiment,
-    detectFraud,
-    getLearningInsights,
-    getImplementationRoadmap,
-    loading,
-  } = useAI();
+  const [loading, setLoading] = useState(false);
 
   // Live AI activity feed (real-time)
   const [liveLogs, setLiveLogs] = useState<Array<{ id: string; action: string; created_at: string; user_id: string | null }>>([]);
@@ -304,59 +270,15 @@ export function AIModelsPanel() {
     let result: any = null;
     const prompt = testInput.trim() || 'Run a live Boycott AI test with realistic user input.';
 
+    setLoading(true);
     try {
-      switch (model.action) {
-        case 'generate_survey':
-          result = await generateSurvey('market_research', 2, 'research', [prompt]);
-          break;
-        case 'verify_content':
-          result = await verifyContent('text', prompt, 'The answer must be relevant, human, and follow the requested topic closely.');
-          break;
-        case 'recommend_tasks':
-          result = await recommendTasks(3, ['survey', 'video_ad'], [prompt, 'learning', 'gaming'], 'gold');
-          break;
-        case 'moderate_content':
-          result = await moderateContent(prompt, 'text');
-          break;
-        case 'analyze_user':
-          result = await analyzeUser(['survey', 'trivia', 'video_ad'], 6, ['learning', prompt]);
-          break;
-        case 'generate_partnership':
-          result = await generatePartnership('lifestyle', prompt, 'engagement');
-          break;
-        case 'chatbot':
-          result = await chatbot([{ role: 'user', content: prompt }], {
-            level: 4,
-            vipTier: 'gold',
-            totalPoints: 540,
-            streak: 8,
-          });
-          break;
-        case 'sentiment_analysis':
-          result = await analyzeSentiment(prompt);
-          break;
-        case 'fraud_detection':
-          result = await detectFraud('test-user', 'manual_test', { content: prompt }, { currentStreak: 8, tasksCompletedToday: 3 });
-          break;
-        case 'learning_insights':
-          result = await getLearningInsights('test-user', { description: prompt, sessionDepth: 4, conversionSignal: 'high' });
-          break;
-        case 'implementation_roadmap':
-          result = await getImplementationRoadmap(prompt);
-          return;
-        default:
-          toast.error('This AI model is not wired for testing yet.');
-          return;
-      }
-
-      if (result) {
-        setTestResult(result);
-        toast.success('Model test complete!');
-      } else {
-        toast.error('No result returned');
-      }
-    } catch (err) {
-      toast.error('Test failed');
+      result = await callAIService('run_agent', { agent: model.action, prompt, model: model.model });
+      setTestResult(result);
+      toast.success('Report ready');
+    } catch (err: any) {
+      toast.error(err.message || 'Agent failed');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -533,7 +455,7 @@ export function AIModelsPanel() {
                 {/* Test Panel */}
                 {isSelected && (
                   <div className="pt-2 border-t border-border space-y-2" onClick={(e) => e.stopPropagation()}>
-                    <p className="text-[10px] font-medium text-primary">Run this model live</p>
+                    <p className="text-[10px] font-medium text-primary">Runs on today's real app data</p>
                     <Textarea
                       placeholder={
                         model.action === 'chatbot' ? 'Ask Boycott AI anything...' :
@@ -559,12 +481,18 @@ export function AIModelsPanel() {
                       disabled={loading}
                     >
                       {loading ? <RefreshCw className="w-3 h-3 animate-spin mr-1" /> : <Zap className="w-3 h-3 mr-1" />}
-                      {loading ? 'Processing...' : 'Run Test'}
+                      {loading ? 'Processing...' : 'Run on live data'}
                     </Button>
                     {testResult && (
-                      <pre className="text-[9px] bg-muted p-2 rounded-lg overflow-auto max-h-40">
-                        {JSON.stringify(testResult, null, 2)}
-                      </pre>
+                      <article className="bg-muted/40 p-3 rounded-lg space-y-2 max-h-96 overflow-y-auto text-xs">
+                        <h4 className="font-semibold text-sm">{testResult.title}</h4>
+                        <p className="text-muted-foreground">{testResult.summary}</p>
+                        {!!testResult.metrics?.length && <div className="grid grid-cols-2 gap-1.5">{testResult.metrics.map((m: any, i: number) => <div key={i} className="bg-background rounded p-1.5"><p className="text-[10px] text-muted-foreground">{m.label}</p><p className="font-semibold">{m.value}</p></div>)}</div>}
+                        {(testResult.sections || []).map((sec: any, i: number) => <section key={i} className="space-y-1"><h5 className="font-medium">{sec.heading}</h5><p>{sec.body}</p>{!!sec.bullets?.length && <ul className="list-disc pl-4">{sec.bullets.map((b: string, j: number) => <li key={j}>{b}</li>)}</ul>}</section>)}
+                        {!!testResult.actions?.length && <div><h5 className="font-medium">Recommended actions</h5><ul className="space-y-1 mt-1">{testResult.actions.map((a: any, i: number) => <li key={i} className="flex gap-1.5"><Badge variant="outline" className="text-[9px] h-4 px-1">{a.priority}</Badge>{a.action}</li>)}</ul></div>}
+                        <div className="flex items-center justify-between text-[10px] text-muted-foreground"><span>{testResult.model} · {new Date(testResult.generatedAt).toLocaleTimeString()}</span>
+                          <Button size="sm" variant="ghost" className="h-6 text-[10px]" onClick={() => { const u = new SpeechSynthesisUtterance([testResult.title, testResult.summary, ...(testResult.sections||[]).map((x: any) => x.heading + '. ' + x.body)].join('. ')); speechSynthesis.cancel(); speechSynthesis.speak(u); }}>Read aloud</Button></div>
+                      </article>
                     )}
                   </div>
                 )}

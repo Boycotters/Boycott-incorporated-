@@ -75,14 +75,12 @@ const PAGE_PLACEMENTS = [
 ];
 
 const VERIFICATION_TYPES = [
-  { value: 'url', label: 'URL Verification' },
-  { value: 'screenshot', label: 'Screenshot Upload' },
-  { value: 'quiz', label: 'Quiz/Trivia' },
-  { value: 'timer', label: 'Timer Based' },
-  { value: 'survey', label: 'Survey' },
-  { value: 'data', label: 'Data Entry' },
-  { value: 'ai_survey', label: 'AI Survey' },
-  { value: 'gps', label: 'GPS Location' },
+  { value: 'article', label: 'Article reading' }, { value: 'url', label: 'Link' },
+  { value: 'screenshot', label: 'Screenshot' }, { value: 'photo', label: 'Photo submission' },
+  { value: 'voice', label: 'Voice recording' }, { value: 'gps', label: 'Location verification' },
+  { value: 'image_recognition', label: 'Item recognition in image' }, { value: 'quiz', label: 'Quiz' },
+  { value: 'timed_quiz', label: 'Timed quiz' }, { value: 'tracking', label: 'In-app tracking' },
+  { value: 'feedback', label: 'Product feedback' }, { value: 'survey', label: 'Survey tab only' },
 ];
 
 const DIFFICULTIES = [
@@ -211,7 +209,7 @@ function TaskFormContent({
   isLoading: boolean;
   submitLabel: string;
 }) {
-  const showQuizEditor = ['quiz', 'trivia'].includes(verification_type) || 
+  const showQuizEditor = ['quiz', 'timed_quiz'].includes(verification_type) || 
     ['learning', 'challenge', 'trivia'].includes(category);
 
   return (
