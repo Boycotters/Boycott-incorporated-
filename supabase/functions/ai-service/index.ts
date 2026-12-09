@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { corsHeaders } from "npm:@supabase/supabase-js@2.95.0/cors";
 import { streamChatCompletion, GatewayError } from "npm:@lovable.dev/ai-gateway@0.1.21";
 import type {} from "../_shared/ai-gateway/models.d.ts";
 import { z } from "npm:zod@3";
@@ -50,7 +50,10 @@ async function checkRateLimit(userId: string | undefined, action: string): Promi
 const PRIMARY_MODEL = 'google/gemini-3-flash-preview';
 const FALLBACK_MODEL = 'openai/gpt-5-mini';
 
-type Message = { role: 'system' | 'user' | 'assistant'; content: string | ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] };
+type Message =
+  | { role: 'system'; content: string }
+  | { role: 'assistant'; content: string }
+  | { role: 'user'; content: string | ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] };
 type FunctionTool = { type: 'function'; function: { name: string; description?: string; parameters: Record<string, unknown> } };
 
 // The SDK authenticates server-side and consumes the provider stream to completion.
